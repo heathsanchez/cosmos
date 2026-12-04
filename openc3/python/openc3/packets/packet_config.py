@@ -587,7 +587,13 @@ class PacketConfig:
             id_value_hash[packet.target_name] = target_id_value_hash
         self.update_id_value_hash(packet, target_id_value_hash, id_signature_hash, unique_id_mode_hash)
 
-    def update_id_value_hash(self, packet, target_id_value_hash, id_signature_hash, unique_id_mode_hash):
+    def update_id_value_hash(
+        self,
+        packet: Packet,
+        target_id_value_hash: dict[str, Packet],
+        id_signature_hash: dict[str, str],
+        unique_id_mode_hash: dict[str, bool],
+    ) -> None:
         """Update the ID value hash for a packet and track ID signatures.
 
         Args:
@@ -606,7 +612,10 @@ class PacketConfig:
             # differently, so the shared hash-lookup path is unsafe.
             for item in packet.id_items:
                 key.append(item.id_value)
-                id_signature += f"__{item.name}__{item.bit_offset}__{item.bit_size}__{item.data_type}__{packet.accessor.__class__.__name__}__{packet.accessor.args!r}"
+                id_signature += (
+                    f"__{item.name}__{item.bit_offset}__{item.bit_size}__{item.data_type}__{item.endianness}"
+                )
+                id_signature += f"__{packet.accessor.__class__.__name__}__{packet.accessor.args!r}"
                 # STRUCTURE-derived id_items are decoded by the parent's structure
                 # accessor (see Accessor.read_item), so include that accessor's
                 # class and args in the signature too.

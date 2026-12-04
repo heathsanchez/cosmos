@@ -269,6 +269,20 @@ module OpenC3
         expect(pkt.item4).to eql 8.0
       end
 
+      it "identifies packets with the same numeric ID in different byte orders" do
+        config = PacketConfig.from_config(<<~CONFIG, "TGT1")
+          TELEMETRY TGT1 TEMPERATURE BIG_ENDIAN
+            APPEND_ID_ITEM ID 16 UINT 258
+          TELEMETRY TGT1 PRESSURE BIG_ENDIAN
+            APPEND_ID_ITEM ID 16 UINT 258 "ID" LITTLE_ENDIAN
+        CONFIG
+        telemetry = Telemetry.new(config)
+        allow(System).to receive(:telemetry).and_return(telemetry)
+
+        names = ["\x01\x02", "\x02\x01"].map { |bytes| telemetry.identify!(bytes, ["TGT1"])&.packet_name }
+        expect(names).to eq(%w[TEMPERATURE PRESSURE])
+      end
+
       it "works in unique id mode and not" do
         System.targets["TGT1"] = Target.new("TGT1", Dir.pwd)
         buffer = "\x01\x02\x03\x04"

@@ -280,6 +280,18 @@ class TestTelemetry(unittest.TestCase):
                 stdout.getvalue(),
             )
 
+    def test_identifies_packets_with_the_same_numeric_id_in_different_byte_orders(self):
+        config = PacketConfig.from_config(
+            "TELEMETRY TGT1 TEMPERATURE BIG_ENDIAN\n"
+            "  APPEND_ID_ITEM ID 16 UINT 258\n"
+            "TELEMETRY TGT1 PRESSURE BIG_ENDIAN\n"
+            '  APPEND_ID_ITEM ID 16 UINT 258 "ID" LITTLE_ENDIAN\n',
+            "TGT1",
+        )
+        telemetry = Telemetry(config, System.instance())
+        packets = [telemetry.identify_and_set_buffer(data, ["TGT1"]) for data in (b"\x01\x02", b"\x02\x01")]
+        self.assertEqual([p.packet_name if p else None for p in packets], ["TEMPERATURE", "PRESSURE"])
+
     def test_identify_identifies_tgt1_pkt1(self):
         buffer = b"\x01\x02\x03\x04"
         self.tlm.identify_and_set_buffer(buffer)

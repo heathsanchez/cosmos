@@ -625,7 +625,8 @@ module OpenC3
         # differently, so the shared hash-lookup path is unsafe.
         packet.id_items.each do |item|
           key << item.id_value
-          id_signature << "__#{item.key}__#{item.bit_offset}__#{item.bit_size}__#{item.data_type}__#{packet.accessor.class.to_s}__#{packet.accessor.args.inspect}"
+          id_signature << "__#{item.key}__#{item.bit_offset}__#{item.bit_size}__#{item.data_type}__#{item.endianness}"
+          id_signature << "__#{packet.accessor.class}__#{packet.accessor.args.inspect}"
           # STRUCTURE-derived id_items are decoded by the parent's structure
           # accessor (see Accessor#read_item), so include that accessor's class
           # and args in the signature too.
