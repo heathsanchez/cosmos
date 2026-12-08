@@ -24,12 +24,15 @@ import threading
 import time
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy
 import psycopg
 from psycopg.rows import dict_row
 from questdb import Protocol, QuestDBError, Sender, TimestampNanos
+
+if TYPE_CHECKING:
+    from openc3.api.api_types import ValueType
 
 
 # Sentinel values for storing float special values (inf, -inf, nan) in QuestDB.
@@ -843,8 +846,17 @@ class QuestDBClient:
         return result
 
     @staticmethod
-    def reduced_aggregate(column, reduced_type, column_type):
-        """Return NULL for a bucket containing an encoded non-finite measurement."""
+    def reduced_aggregate(column: str, reduced_type: str, column_type: str | None) -> str:
+        """Build an aggregate that returns NULL for encoded non-finite samples.
+
+        Args:
+            column: Sanitized column name.
+            reduced_type: MIN, MAX, AVG or STDDEV.
+            column_type: QuestDB column type, or None if unknown.
+
+        Returns:
+            SQL aggregate expression.
+        """
         aggregate = f'{reduced_type.lower()}("{column}")'
         column_type = str(column_type).upper() if column_type else None
         if column_type and column_type not in ("FLOAT", "DOUBLE"):
@@ -858,7 +870,12 @@ class QuestDBClient:
         return f"CASE WHEN max(CASE WHEN {predicate} THEN 1 ELSE 0 END) = 1 THEN NULL ELSE {aggregate} END"
 
     @staticmethod
-    def build_aggregation_selects(safe_item_name, value_type, item_name=None, existing_columns=None):
+    def build_aggregation_selects(
+        safe_item_name: str,
+        value_type: "ValueType",
+        item_name: str | None = None,
+        existing_columns: dict[str, str] | None = None,
+    ) -> tuple[list[str], dict[str, list[str]]]:
         """Build aggregation SELECT columns (min/max/avg/stddev) for a single item.
 
         Args:
@@ -869,11 +886,12 @@ class QuestDBClient:
             existing_columns: Optional dict mapping column name to QuestDB column type for the
                 table. When provided and a converted (__C) column is absent or non-numeric
                 (e.g. a states column stored as VARCHAR), CONVERTED aggregation falls back to
-                the raw column (mirrors the non-reduced read path).
+                the raw column (mirrors the non-reduced read path). Column types also
+                determine which non-finite sentinel values need to be checked.
 
         Returns:
-            Tuple of (select_fragments_list, column_mapping_dict)
-            column_mapping maps result column alias to [item_name, reduced_type, value_type]
+            A pair of SELECT fragments and a mapping of result aliases to
+            [item_name, reduced_type, value_type].
         """
         if item_name is None:
             item_name = safe_item_name
