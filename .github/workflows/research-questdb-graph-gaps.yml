@@ -41,5 +41,7 @@ jobs:
           set -e
           cat /tmp/graph-before.log
           test "$rc" -eq 1
-          grep -q '# fail 2' /tmp/graph-before.log
+          grep -Eq 'fail 2 /tmp/graph-before.log
+          grep -q 'AssertionError' /tmp/graph-before.log
+ /tmp/graph-before.log
           grep -q 'AssertionError' /tmp/graph-before.log
