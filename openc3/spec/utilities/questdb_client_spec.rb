@@ -298,14 +298,19 @@ module OpenC3
         expect(mapping["ARY__N"]).to eq(["ARY[0]", :MIN, :RAW])
       end
 
-      it "guards floating-point and unknown column types against both sets of sentinels" do
+      it "guards floating-point and unknown column types against applicable sentinels" do
         ["FLOAT", "DOUBLE", nil].each do |type|
           columns = type ? { "TEMP1" => type } : nil
           selects, mapping = QuestDBClient.build_aggregation_selects("TEMP1", :RAW, existing_columns: columns)
           expect(selects.length).to eq(4)
           expect(selects).to all(start_with('CASE WHEN max(CASE WHEN CAST("TEMP1" AS DOUBLE)'))
           expect(selects[2]).to end_with('THEN NULL ELSE avg("TEMP1") END as "TEMP1__A"')
-          expect(selects[2]).to include(QuestDBClient::FLOAT32_NAN_STORED.to_s, QuestDBClient::FLOAT64_NAN_SENTINEL.to_s)
+          expect(selects[2]).to include(" IN (", QuestDBClient::FLOAT32_NAN_STORED.to_s)
+          if type == "FLOAT"
+            expect(selects[2]).not_to include(QuestDBClient::FLOAT64_NAN_SENTINEL.to_s)
+          else
+            expect(selects[2]).to include(QuestDBClient::FLOAT64_NAN_SENTINEL.to_s)
+          end
           expect(mapping["TEMP1__A"]).to eq(["TEMP1", :AVG, :RAW])
         end
       end
