@@ -13,11 +13,20 @@
 
 import math
 import statistics
+import struct
 
 import pytest
 
 from conftest import requires_questdb
-from openc3.utilities.questdb_client import QuestDBClient
+from openc3.utilities.questdb_client import (
+    FLOAT32_NAN_STORED,
+    FLOAT32_NEG_INF_STORED,
+    FLOAT32_POS_INF_STORED,
+    FLOAT64_NAN_SENTINEL,
+    FLOAT64_NEG_INF_SENTINEL,
+    FLOAT64_POS_INF_SENTINEL,
+    QuestDBClient,
+)
 
 
 @requires_questdb
@@ -93,3 +102,40 @@ def test_reduced_nonfinite_buckets(bits, questdb_client, clean_table, wait_for_d
                         samples = [multiplier * x for x in values] if item == "VALUE" else list(range(len(values)))
                         expected = (min(samples), max(samples), statistics.mean(samples), statistics.stdev(samples))
                         assert row[1:] == pytest.approx(expected)
+
+
+@requires_questdb
+@pytest.mark.parametrize("column_type", ["FLOAT", "DOUBLE"])
+def test_reduced_sentinel_boundaries(column_type, questdb_client, clean_table):
+    # FLOAT sentinels may survive a later schema widening to DOUBLE.
+    sentinels = {FLOAT32_POS_INF_STORED, FLOAT32_NEG_INF_STORED, FLOAT32_NAN_STORED}
+    if column_type == "DOUBLE":
+        sentinels.update({FLOAT64_POS_INF_SENTINEL, FLOAT64_NEG_INF_SENTINEL, FLOAT64_NAN_SENTINEL})
+
+    neighbors = set()
+    for sentinel in sentinels:
+        if column_type == "FLOAT":
+            bits = struct.unpack("!I", struct.pack("!f", sentinel))[0]
+            neighbors.update(struct.unpack("!f", struct.pack("!I", bits + offset))[0] for offset in (-1, 1))
+        else:
+            neighbors.update(math.nextafter(sentinel, direction) for direction in (-math.inf, math.inf))
+
+    values = sorted(sentinels | {value for value in neighbors if math.isfinite(value)} | {0.0, 10.0, -12.0})
+    table = f"REDUCED_SENTINEL_EDGE_{column_type}"
+    clean_table(table)
+    with questdb_client.query.cursor() as cur:
+        cur.execute(f'CREATE TABLE "{table}" (ID INT, "VALUE" {column_type})')
+        rows = ", ".join(f"({i}, {value!r})" for i, value in enumerate(values))
+        cur.execute(f'INSERT INTO "{table}" VALUES {rows}, ({len(values)}, NULL)')
+        for schema in ({"VALUE": column_type}, None):
+            selects, _ = QuestDBClient.build_aggregation_selects("VALUE", "RAW", existing_columns=schema)
+            cur.execute(f'SELECT ID, {selects[0]}, {selects[1]} FROM "{table}" GROUP BY ID ORDER BY ID')
+            results = cur.fetchall()
+            assert len(results) == len(values) + 1
+            for i, value in enumerate(values):
+                assert results[i][0] == i
+                if value in sentinels:
+                    assert results[i][1:] == (None, None)
+                else:
+                    assert all(result is not None for result in results[i][1:])
+            assert results[-1][1:] == (None, None)
