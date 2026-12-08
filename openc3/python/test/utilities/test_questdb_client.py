@@ -344,7 +344,9 @@ class TestBuildAggregationSelects(unittest.TestCase):
         self.assertEqual(mapping["TEMP1__N"], ["TEMP1", "MIN", "RAW"])
 
     def test_aggregates_converted_column_for_converted_value_type(self):
-        selects, mapping = QuestDBClient.build_aggregation_selects("TEMP1", "CONVERTED", existing_columns={"TEMP1__C": "LONG"})
+        selects, mapping = QuestDBClient.build_aggregation_selects(
+            "TEMP1", "CONVERTED", existing_columns={"TEMP1__C": "LONG"}
+        )
         self.assertEqual(selects[0], 'min("TEMP1__C") as "TEMP1__CN"')
         self.assertEqual(mapping["TEMP1__CN"], ["TEMP1", "MIN", "CONVERTED"])
 
