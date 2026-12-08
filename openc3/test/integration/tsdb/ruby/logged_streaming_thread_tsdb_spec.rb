@@ -1533,7 +1533,7 @@ RSpec.describe LoggedStreamingThread, :questdb do
             'target' => 'RXTIME', 'packet' => "REDUCED_SPECIAL#{bits}", 'data_type' => 'FLOAT', 'bit_size' => bits,
             'rows' => [10.0, 12.0, 10.0, special, 12.0, -1.0, 1.0].each_with_index.map do |value, i|
               bucket = i < 2 ? 0 : (i < 5 ? 1 : 2)
-              { 'offset_ms' => i * 1000, 'rx_time_ns' => minute + bucket * 60_000_000_000 + i * 1_000_000_000,
+              { 'offset_ms' => i * 1000, 'rx_time_ns' => minute + (bucket * 60_000_000_000) + (i * 1_000_000_000),
                 'values' => { 'VALUE' => value } }
             end,
           }],
