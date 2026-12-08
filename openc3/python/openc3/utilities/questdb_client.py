@@ -846,20 +846,15 @@ class QuestDBClient:
     def reduced_aggregate(column, reduced_type, column_type):
         """Return NULL for a bucket containing an encoded non-finite measurement."""
         aggregate = f'{reduced_type.lower()}("{column}")'
-        if column_type and str(column_type).upper() not in ("FLOAT", "DOUBLE"):
+        column_type = str(column_type).upper() if column_type else None
+        if column_type and column_type not in ("FLOAT", "DOUBLE"):
             return aggregate
 
-        # Check both sets, matching the read path (including widened FLOAT columns).
-        sentinels = (
-            FLOAT64_POS_INF_SENTINEL,
-            FLOAT64_NEG_INF_SENTINEL,
-            FLOAT64_NAN_SENTINEL,
-            FLOAT32_POS_INF_STORED,
-            FLOAT32_NEG_INF_STORED,
-            FLOAT32_NAN_STORED,
-        )
-        value = f'CAST("{column}" AS DOUBLE)'
-        predicate = " OR ".join(f"{value} = {sentinel}" for sentinel in sentinels)
+        # DOUBLE columns can also contain widened FLOAT sentinels.
+        sentinels = [FLOAT32_POS_INF_STORED, FLOAT32_NEG_INF_STORED, FLOAT32_NAN_STORED]
+        if column_type != "FLOAT":
+            sentinels += [FLOAT64_POS_INF_SENTINEL, FLOAT64_NEG_INF_SENTINEL, FLOAT64_NAN_SENTINEL]
+        predicate = f'CAST("{column}" AS DOUBLE) IN ({", ".join(map(str, sentinels))})'
         return f"CASE WHEN max(CASE WHEN {predicate} THEN 1 ELSE 0 END) = 1 THEN NULL ELSE {aggregate} END"
 
     @staticmethod
