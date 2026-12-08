@@ -19,8 +19,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 2f7e1844af0d8103a2a98ae115d331244fceee47
-          fetch-depth: 16
+          ref: a78986e12992bd8c1054cc51531947f9ac063245
+          fetch-depth: 32
       - name: Start upstream QuestDB
         run: docker compose -f openc3/test/integration/tsdb/docker-compose.test.yml up -d questdb
       - uses: ./.github/actions/setup-uv-python
@@ -41,7 +41,7 @@ jobs:
           set -e
           cat /tmp/baseline.log
           test "$rc" -eq 1
-          grep -q '2 failed' /tmp/baseline.log
+          grep -q '4 failed' /tmp/baseline.log
       - name: QuestDB diagnostics
         if: always()
         run: docker compose -f openc3/test/integration/tsdb/docker-compose.test.yml logs --tail=50 questdb
@@ -53,8 +53,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 2f7e1844af0d8103a2a98ae115d331244fceee47
-          fetch-depth: 16
+          ref: a78986e12992bd8c1054cc51531947f9ac063245
+          fetch-depth: 32
       - name: Start upstream QuestDB
         run: docker compose -f openc3/test/integration/tsdb/docker-compose.test.yml up -d questdb
       - uses: ./.github/actions/setup-uv-python
@@ -90,8 +90,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 2f7e1844af0d8103a2a98ae115d331244fceee47
-          fetch-depth: 16
+          ref: a78986e12992bd8c1054cc51531947f9ac063245
+          fetch-depth: 32
       - name: Qualify actual graph method and original regression
         run: |
           node --input-type=module <<'JS'
