@@ -31,6 +31,7 @@ import psycopg
 from psycopg.rows import dict_row
 from questdb import Protocol, QuestDBError, Sender, TimestampNanos
 
+
 if TYPE_CHECKING:
     from openc3.api.api_types import ValueType
 
