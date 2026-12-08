@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 848bdef3580f2eb4567c53d2adbae1fced224433
+          ref: 479e760537f4c789b2bed62a3857e7de9d8860f3
           fetch-depth: 32
       - name: Start upstream QuestDB
         run: docker compose -f openc3/test/integration/tsdb/docker-compose.test.yml up -d questdb
@@ -31,8 +31,8 @@ jobs:
           uv run --frozen pytest ../test/integration/tsdb/python/test_reduced_nonfinite.py -v -rs
           uv run --frozen ruff format --check openc3/utilities/questdb_client.py test/utilities/test_questdb_client.py
           uv run --frozen ruff check openc3/utilities/questdb_client.py test/utilities/test_questdb_client.py
-          uv run --frozen ruff format --check ../test/integration/tsdb/python/test_reduced_nonfinite.py
-          uv run --frozen ruff check ../test/integration/tsdb/python/test_reduced_nonfinite.py
+          uv run --frozen ruff format --config pyproject.toml --check ../test/integration/tsdb/python/test_reduced_nonfinite.py
+          uv run --frozen ruff check --config pyproject.toml ../test/integration/tsdb/python/test_reduced_nonfinite.py
       - name: Type check changed Python files
         working-directory: openc3/python
         run: |
@@ -65,7 +65,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 848bdef3580f2eb4567c53d2adbae1fced224433
+          ref: 479e760537f4c789b2bed62a3857e7de9d8860f3
           fetch-depth: 32
       - name: Start upstream QuestDB
         run: docker compose -f openc3/test/integration/tsdb/docker-compose.test.yml up -d questdb
@@ -102,7 +102,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 848bdef3580f2eb4567c53d2adbae1fced224433
+          ref: 479e760537f4c789b2bed62a3857e7de9d8860f3
           fetch-depth: 32
       - name: Qualify actual graph method and original regression
         run: |
@@ -150,7 +150,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 848bdef3580f2eb4567c53d2adbae1fced224433
+          ref: 479e760537f4c789b2bed62a3857e7de9d8860f3
           fetch-depth: 32
       - uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199
         with:
@@ -159,7 +159,7 @@ jobs:
       - name: Check Ruby changed lines using repository RuboCop
         run: |
           set +e
-          bundle exec rubocop --format json openc3/lib/openc3/utilities/questdb_client.rb openc3/spec/utilities/questdb_client_spec.rb openc3-cosmos-cmd-tlm-api/app/models/logged_streaming_thread.rb openc3/test/integration/tsdb/ruby/logged_streaming_thread_tsdb_spec.rb > /tmp/rubocop.json
+          bundle exec rubocop --format json openc3/lib/openc3/utilities/questdb_client.rb openc3/spec/utilities/questdb_client_spec.rb openc3-cosmos-cmd-tlm-api/app/models/logged_streaming_thread.rb openc3-cosmos-cmd-tlm-api/spec/models/streaming_api_spec.rb openc3/test/integration/tsdb/ruby/logged_streaming_thread_tsdb_spec.rb > /tmp/rubocop.json
           rc=$?
           set -e
           test "$rc" -le 1
@@ -187,7 +187,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 848bdef3580f2eb4567c53d2adbae1fced224433
+          ref: 479e760537f4c789b2bed62a3857e7de9d8860f3
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
@@ -202,3 +202,33 @@ jobs:
         run: |
           pnpm lint --max-warnings 0
           pnpm test
+
+  streaming_api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUBYOPT: --disable=frozen_string_literal
+      RUBYGEMS_URL: https://rubygems.org
+      BUNDLE_WITHOUT: development
+      OPENC3_REDIS_USERNAME: openc3
+      OPENC3_REDIS_PASSWORD: openc3password
+      OPENC3_REDIS_HOSTNAME: 127.0.0.1
+      OPENC3_REDIS_PORT: 6379
+      OPENC3_REDIS_EPHEMERAL_HOSTNAME: 127.0.0.1
+      OPENC3_REDIS_EPHEMERAL_PORT: 6380
+      OPENC3_SERVICE_PASSWORD: openc3service
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 479e760537f4c789b2bed62a3857e7de9d8860f3
+      - uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+          working-directory: openc3-cosmos-cmd-tlm-api
+      - name: Build core
+        working-directory: openc3
+        run: bundle install; bundle exec rake build
+      - name: Run existing streaming API specs
+        working-directory: openc3-cosmos-cmd-tlm-api
+        run: bundle exec rspec spec/models/streaming_api_spec.rb -fd
