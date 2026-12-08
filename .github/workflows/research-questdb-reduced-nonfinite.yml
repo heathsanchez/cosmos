@@ -18,6 +18,111 @@ jobs:
           ruby --version
           python3 --version
           python3 research/questdb_reduced_nonfinite.py
+      - name: Set up pinned Python environment
+        uses: ./.github/actions/setup-uv-python
+        with:
+          sync: "false"
+      - name: Install upstream Python dependencies
+        working-directory: openc3/python
+        run: uv sync --frozen
+      - name: Verify normal QWP ingestion and PostgreSQL read path
+        env:
+          OPENC3_TSDB_HOSTNAME: 127.0.0.1
+          OPENC3_TSDB_INGEST_PORT: "9000"
+          OPENC3_TSDB_QUERY_PORT: "8812"
+          OPENC3_TSDB_USERNAME: admin
+          OPENC3_TSDB_PASSWORD: admin
+          OPENC3_SCOPE: DEFAULT
+        run: |
+          PYTHONPATH=research uv run --project openc3/python --frozen python - <<'PY'
+          import math, json, time
+          from pathlib import Path
+          from questdb_reduced_nonfinite import cases, oracle, finite_query, sentinel_set
+          from openc3.utilities.questdb_client import QuestDBClient, decode_float_special_values
+          client = QuestDBClient()
+          client.connect_ingest()
+          client.connect_query()
+          assert client.is_qwp, "Expected default QWP ingestion"
+          fixtures = list(cases())
+          report = []
+          def execute(sql):
+              with client.query.cursor() as cur:
+                  cur.execute(sql)
+                  return cur.fetchall() if cur.description else []
+          for bits in (32,64):
+              packet = f"QWP{bits}"
+              table = client.create_table("MGQUAL", packet, {"items":[
+                  {"name":"VALUE","data_type":"FLOAT","bit_size":bits,
+                   "read_conversion":{"converted_type":"FLOAT","converted_bit_size":bits}},
+                  {"name":"CONTROL","data_type":"FLOAT","bit_size":bits}
+              ]})
+              base = 1577836800000000000
+              count = 0
+              for day,xs in enumerate(fixtures):
+                  for i,x in enumerate(xs):
+                      converted = 2*x if math.isfinite(x) else x
+                      columns = client.process_json_data({"VALUE":x,"VALUE__C":converted,"CONTROL":float(i)},table)
+                      columns["RECEIVED_COUNT"] = count
+                      ts=base+day*86400000000000+i*1000000000
+                      client.write_row(table,columns,ts,rx_timestamp_ns=ts+100000000)
+                      count += 1
+              client.flush()
+              deadline=time.monotonic()+60
+              while execute(f'SELECT count() FROM "{table}"')[0][0] != count:
+                  assert time.monotonic()<deadline, "WAL visibility timeout"
+                  time.sleep(.1)
+              print("Actual QWP rows",bits,count,flush=True)
+              def close(a,b):
+                  if a is None or b is None:
+                      return a is b
+                  return math.isfinite(a) and math.isfinite(b) and math.isclose(a,b,rel_tol=1e-6 if bits==32 else 1e-12,abs_tol=1e-6 if bits==32 else 1e-12)
+              for kind,col in (("RAW","VALUE"),("CONVERTED","VALUE__C"),("CONVERTED_FALLBACK","CONTROL")):
+                  item="CONTROL" if kind=="CONVERTED_FALLBACK" else "VALUE"
+                  value_type="RAW" if kind=="RAW" else "CONVERTED"
+                  schema={"VALUE":"FLOAT" if bits==32 else "DOUBLE",
+                          "VALUE__C":"FLOAT" if bits==32 else "DOUBLE",
+                          "CONTROL":"FLOAT" if bits==32 else "DOUBLE"}
+                  fragments=client.build_aggregation_selects(item,value_type,existing_columns=schema)[0]
+                  for interval in ("1m","1h","1d"):
+                      def agg(parts):
+                          return execute('SELECT CAST(PACKET_TIMESECONDS AS LONG) as PACKET_TIMESECONDS, '+', '.join(parts)+f' FROM "{table}" SAMPLE BY {interval} ALIGN TO CALENDAR ORDER BY PACKET_TIMESECONDS')
+                      old=agg(fragments); new=agg(finite_query(col,bits))
+                      assert len(old)==len(new)==len(fixtures)
+                      groups={"finite":{"buckets":0,"old_fail":0,"new_fail":0},"nonfinite":{"buckets":0,"old_fail":0,"new_fail":0}}
+                      for a,b,xs in zip(old,new,fixtures):
+                          assert a[0]==b[0]
+                          ys=[float(i) for i in range(len(xs))] if kind=="CONVERTED_FALLBACK" else ([2*x if math.isfinite(x) else x for x in xs] if kind=="CONVERTED" else xs)
+                          expected=oracle(ys,bits)
+                          original=[decode_float_special_values(x) if isinstance(x,float) else x for x in a[1:]]
+                          group=groups["finite" if all(math.isfinite(x) for x in ys) else "nonfinite"]
+                          group["buckets"]+=1
+                          group["old_fail"]+=not all(close(x,y) for x,y in zip(original,expected[:4]))
+                          group["new_fail"]+=not all(close(x,y) for x,y in zip(b[1:],expected))
+                      row={"bits":bits,"kind":kind,"interval":interval,"groups":groups}
+                      print(row,flush=True)
+                      report.append(row)
+              # Prove collision at actual QWP storage boundary, not only encoder.
+              packet=f"COLLISION{bits}"
+              tab=client.create_table("MGQUAL",packet,{"items":[{"name":"VALUE","data_type":"FLOAT","bit_size":bits}]})
+              pairs=list(zip(sentinel_set(bits),[math.inf,-math.inf,math.nan]))
+              for i,(finite,special) in enumerate(pairs):
+                  for j,x in enumerate((finite,special)):
+                      cols=client.process_json_data({"VALUE":x},tab)
+                      cols["RECEIVED_COUNT"]=i*2+j
+                      client.write_row(tab,cols,base+(i*2+j)*1000000000)
+              client.flush()
+              deadline=time.monotonic()+60
+              while execute(f'SELECT count() FROM "{tab}"')[0][0]!=6:
+                  assert time.monotonic()<deadline
+                  time.sleep(.1)
+              rows=execute(f'SELECT CAST(VALUE AS DOUBLE) FROM "{tab}" ORDER BY PACKET_TIMESECONDS')
+              assert all(rows[2*i][0]==rows[2*i+1][0] for i in range(3)),rows
+              print("Actual stored collisions",bits,rows,flush=True)
+          client.close()
+          Path("qwp_qualification.json").write_text(json.dumps(report,indent=2))
+          assert all(r["groups"]["finite"]["new_fail"]==0 and r["groups"]["nonfinite"]["new_fail"]==0 for r in report),report
+          assert all(r["groups"]["nonfinite"]["old_fail"]==r["groups"]["nonfinite"]["buckets"] for r in report),report
+          PY
       - name: Preserve database diagnostics
         if: always()
         run: docker compose -f openc3/test/integration/tsdb/docker-compose.test.yml logs --tail=100 questdb
@@ -25,7 +130,9 @@ jobs:
         if: always()
         with:
           name: questdb-qualification
-          path: qualification.json
+          path: |
+            qualification.json
+            qwp_qualification.json
       - name: Stop isolated database
         if: always()
         run: docker compose -f openc3/test/integration/tsdb/docker-compose.test.yml down -v
