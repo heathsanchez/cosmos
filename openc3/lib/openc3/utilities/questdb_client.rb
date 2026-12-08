@@ -511,14 +511,14 @@ module OpenC3
     # to DOUBLE and the ordinary read path recognizes both sets.
     def self.reduced_aggregate(column, reduced_type, column_type)
       aggregate = "#{reduced_type.to_s.downcase}(\"#{column}\")"
-      return aggregate if column_type && !['FLOAT', 'DOUBLE'].include?(column_type.to_s.upcase)
+      column_type = column_type&.to_s&.upcase
+      return aggregate if column_type && !['FLOAT', 'DOUBLE'].include?(column_type)
 
-      sentinels = [
-        FLOAT64_POS_INF_SENTINEL, FLOAT64_NEG_INF_SENTINEL, FLOAT64_NAN_SENTINEL,
-        FLOAT32_POS_INF_STORED, FLOAT32_NEG_INF_STORED, FLOAT32_NAN_STORED,
-      ]
-      value = "CAST(\"#{column}\" AS DOUBLE)"
-      predicate = sentinels.map { |sentinel| "#{value} = #{sentinel}" }.join(' OR ')
+      sentinels = [FLOAT32_POS_INF_STORED, FLOAT32_NEG_INF_STORED, FLOAT32_NAN_STORED]
+      unless column_type == 'FLOAT'
+        sentinels += [FLOAT64_POS_INF_SENTINEL, FLOAT64_NEG_INF_SENTINEL, FLOAT64_NAN_SENTINEL]
+      end
+      predicate = "CAST(\"#{column}\" AS DOUBLE) IN (#{sentinels.join(', ')})"
       "CASE WHEN max(CASE WHEN #{predicate} THEN 1 ELSE 0 END) = 1 THEN NULL ELSE #{aggregate} END"
     end
 
