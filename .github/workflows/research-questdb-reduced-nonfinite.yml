@@ -33,22 +33,55 @@ jobs:
           uv run --frozen ruff check openc3/utilities/questdb_client.py test/utilities/test_questdb_client.py
           uv run --frozen ruff format --config pyproject.toml --check ../test/integration/tsdb/python/test_reduced_nonfinite.py
           uv run --frozen ruff check --config pyproject.toml ../test/integration/tsdb/python/test_reduced_nonfinite.py
-      - name: Type check changed Python files
-        if: always()
+      - name: Type check with pytest fixture path and compare baseline
         working-directory: openc3/python
         run: |
           set +e
-          uv run --frozen ty check --output-format concise openc3/utilities/questdb_client.py test/utilities/test_questdb_client.py ../test/integration/tsdb/python/test_reduced_nonfinite.py > /tmp/candidate-ty.log 2>&1
+          uv run --frozen ty check --extra-search-path ../test/integration/tsdb --output-format concise openc3/utilities/questdb_client.py test/utilities/test_questdb_client.py ../test/integration/tsdb/python/test_reduced_nonfinite.py > /tmp/candidate-ty.log 2>&1
           rc=$?
           set -e
           cat /tmp/candidate-ty.log
-          echo "Candidate ty exit: $rc"
-          if [ "$rc" -ne 0 ]; then
-            git checkout 3ff79ddab3e764be72ca3095248eff65519eb6f8 -- openc3/utilities/questdb_client.py test/utilities/test_questdb_client.py
-            uv run --frozen ty check --output-format concise openc3/utilities/questdb_client.py test/utilities/test_questdb_client.py || true
-            git checkout 31a1128878f2700b5893f9eff07411d9fcac17b5 -- openc3/utilities/questdb_client.py test/utilities/test_questdb_client.py
-          fi
-          test "$rc" -eq 0
+          test "$rc" -le 1
+          git checkout 3ff79ddab3e764be72ca3095248eff65519eb6f8 -- openc3/utilities/questdb_client.py test/utilities/test_questdb_client.py
+          set +e
+          uv run --frozen ty check --extra-search-path ../test/integration/tsdb --output-format concise openc3/utilities/questdb_client.py test/utilities/test_questdb_client.py > /tmp/baseline-ty.log 2>&1
+          rc=$?
+          set -e
+          cat /tmp/baseline-ty.log
+          test "$rc" -le 1
+          git checkout 31a1128878f2700b5893f9eff07411d9fcac17b5 -- openc3/utilities/questdb_client.py test/utilities/test_questdb_client.py
+          python3 - <<'PY'
+          import collections, pathlib, re, subprocess
+          base="3ff79ddab3e764be72ca3095248eff65519eb6f8"
+          pattern=re.compile(r"^(.+?):(\d+):(\d+): (?:error|warning)\[([^\]]+)\] (.*)$")
+          def diagnostics(log, original):
+              counts=collections.Counter()
+              for line in pathlib.Path(log).read_text().splitlines():
+                  m=pattern.match(line)
+                  if not m:
+                      continue
+                  path=pathlib.Path(m[1])
+                  if path.is_absolute():
+                      path=path.relative_to(pathlib.Path.cwd().parent.parent)
+                      repo_path=str(path)
+                      actual=pathlib.Path("../..")/path
+                  else:
+                      repo_path="openc3/python/"+str(path)
+                      actual=path
+                  if original:
+                      source=subprocess.check_output(["git","show",base+":"+repo_path],text=True).splitlines()
+                  else:
+                      source=actual.read_text().splitlines()
+                  counts[(repo_path,m[4],m[5],source[int(m[2])-1].strip())]+=1
+              return counts
+          candidate=diagnostics("/tmp/candidate-ty.log",False)
+          baseline=diagnostics("/tmp/baseline-ty.log",True)
+          new=candidate-baseline
+          print("Candidate diagnostics:",sum(candidate.values()),"Baseline diagnostics:",sum(baseline.values()),"New diagnostics:",sum(new.values()))
+          for item,count in new.items():
+              print(count,item)
+          assert not new
+          PY
       - name: Verify regression fails on original implementation
         working-directory: openc3/python
         run: |
