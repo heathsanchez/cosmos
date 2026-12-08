@@ -16,8 +16,8 @@ import statistics
 import struct
 
 import pytest
-
 from conftest import requires_questdb
+
 from openc3.utilities.questdb_client import (
     FLOAT32_NAN_STORED,
     FLOAT32_NEG_INF_STORED,
@@ -94,7 +94,7 @@ def test_reduced_nonfinite_buckets(bits, questdb_client, clean_table, wait_for_d
                 )
                 rows = cur.fetchall()
                 assert len(rows) == len(fixtures)
-                for day, (row, values) in enumerate(zip(rows, fixtures)):
+                for day, (row, values) in enumerate(zip(rows, fixtures, strict=True)):
                     assert row[0] == base + day * 86_400_000_000_000
                     if item == "VALUE" and any(not math.isfinite(x) for x in values):
                         assert row[1:] == (None, None, None, None)
