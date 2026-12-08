@@ -88,7 +88,7 @@ def test_reduced_nonfinite_buckets(bits, questdb_client, clean_table, wait_for_d
             selects, _ = QuestDBClient.build_aggregation_selects(item, value_type, existing_columns=schema)
             for interval in ("1m", "1h", "1d"):
                 cur.execute(
-                    'SELECT CAST(PACKET_TIMESECONDS AS LONG) AS PACKET_TIMESECONDS, '
+                    "SELECT CAST(PACKET_TIMESECONDS AS LONG) AS PACKET_TIMESECONDS, "
                     + ", ".join(selects)
                     + f' FROM "{table}" SAMPLE BY {interval} ALIGN TO CALENDAR ORDER BY PACKET_TIMESECONDS'
                 )
