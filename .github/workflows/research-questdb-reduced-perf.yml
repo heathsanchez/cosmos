@@ -1,0 +1,82 @@
+name: Reduced telemetry query cost check
+on:
+  push:
+    branches:
+      - research/questdb-reduced-perf-20261208
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 16
+      - name: Start pinned upstream QuestDB
+        run: docker compose -f openc3/test/integration/tsdb/docker-compose.test.yml up -d questdb
+      - name: Compare original and repaired queries
+        run: |
+          python3 - <<'PY'
+          import ast, base64, json, math, statistics, subprocess, time
+          from pathlib import Path
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+          path = "openc3/python/openc3/utilities/questdb_client.py"
+          def load(text):
+              tree = ast.parse(text)
+              constants = [n for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id.startswith(("FLOAT32_", "FLOAT64_")) for t in n.targets)]
+              cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "QuestDBClient")
+              cls.body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in ("build_aggregation_selects", "reduced_aggregate", "numeric_column_type") or isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "NUMERIC_COLUMN_TYPES" for t in n.targets)]
+              ns = {}
+              exec(compile(ast.fix_missing_locations(ast.Module(body=constants+[cls],type_ignores=[])), path, "exec"), ns)
+              return ns["QuestDBClient"]
+          before = load(subprocess.check_output(["git","show","3ff79ddab3e764be72ca3095248eff65519eb6f8:"+path], text=True))
+          after = load(Path(path).read_text())
+          auth = "Basic " + base64.b64encode(b"admin:admin").decode()
+          def sql(query):
+              url = "http://127.0.0.1:9000/exec?" + urlencode({"query":query,"limit":"0,10000"})
+              with urlopen(Request(url,headers={"Authorization":auth}),timeout=60) as r:
+                  data = json.load(r)
+              assert "error" not in data, data
+              return data.get("dataset",[])
+          for i in range(60):
+              try:
+                  sql("select 1")
+                  break
+              except Exception:
+                  time.sleep(1)
+          else:
+              raise RuntimeError("QuestDB unavailable")
+          cols = {f"V{i}": "FLOAT" if i%2==0 else "DOUBLE" for i in range(8)}
+          sql('CREATE TABLE BENCH_REDUCED AS (SELECT timestamp_sequence(\'2020-01-01T00:00:00Z\',1000000) as PACKET_TIMESECONDS, '+", ".join(f"cast((x % 1000)+{i} as {t.lower()}) as {c}" for i,(c,t) in enumerate(cols.items()))+' FROM long_sequence(250000)) TIMESTAMP(PACKET_TIMESECONDS) PARTITION BY DAY BYPASS WAL')
+          assert sql("SELECT count() FROM BENCH_REDUCED")[0][0] == 250000
+          results=[]
+          for interval in ["1m","1h"]:
+              def query(builder):
+                  fragments = [s for col in cols for s in builder.build_aggregation_selects(col,"RAW",existing_columns=cols)[0]]
+                  return 'SELECT CAST(PACKET_TIMESECONDS AS LONG) as PACKET_TIMESECONDS, '+", ".join(fragments)+f' FROM BENCH_REDUCED SAMPLE BY {interval} ALIGN TO CALENDAR ORDER BY PACKET_TIMESECONDS'
+              queries=[query(before),query(after)]
+              a,b=map(sql,queries)
+              assert len(a)==len(b) and len(a)>0
+              for ra,rb in zip(a,b):
+                  assert ra[0]==rb[0]
+                  assert all(x is y if x is None or y is None else math.isclose(x,y,rel_tol=1e-9,abs_tol=1e-9) for x,y in zip(ra[1:],rb[1:]))
+              times=[[],[]]
+              for i in range(7):
+                  for k in [i%2,1-i%2]:
+                      t=time.perf_counter()
+                      sql(queries[k])
+                      times[k].append(time.perf_counter()-t)
+              med=[statistics.median(x) for x in times]
+              row={"interval":interval,"rows":250000,"floating_columns":len(cols),"buckets":len(a),"statistics_equal":len(a)*len(cols)*4,"baseline_median_s":med[0],"patched_median_s":med[1],"ratio":med[1]/med[0],"all_timings_s":times}
+              results.append(row)
+              print(json.dumps(row),flush=True)
+          Path("reduced-perf.json").write_text(json.dumps(results,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reduced-query-cost
+          path: reduced-perf.json
+      - if: always()
+        run: docker compose -f openc3/test/integration/tsdb/docker-compose.test.yml down -v
