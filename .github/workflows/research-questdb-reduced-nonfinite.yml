@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: e6c38da6146e07ce96a4a4ff73f64195fd90092e
+          ref: 31a1128878f2700b5893f9eff07411d9fcac17b5
           fetch-depth: 32
       - name: Start upstream QuestDB
         run: docker compose -f openc3/test/integration/tsdb/docker-compose.test.yml up -d questdb
@@ -34,6 +34,7 @@ jobs:
           uv run --frozen ruff format --config pyproject.toml --check ../test/integration/tsdb/python/test_reduced_nonfinite.py
           uv run --frozen ruff check --config pyproject.toml ../test/integration/tsdb/python/test_reduced_nonfinite.py
       - name: Type check changed Python files
+        if: always()
         working-directory: openc3/python
         run: |
           set +e
@@ -41,7 +42,12 @@ jobs:
           rc=$?
           set -e
           cat /tmp/candidate-ty.log
-          echo "Candidate ty exit: $rc (inspect diagnostics against diff)"
+          echo "Candidate ty exit: $rc"
+          if [ "$rc" -ne 0 ]; then
+            git checkout 3ff79ddab3e764be72ca3095248eff65519eb6f8 -- openc3/utilities/questdb_client.py test/utilities/test_questdb_client.py
+            uv run --frozen ty check --output-format concise openc3/utilities/questdb_client.py test/utilities/test_questdb_client.py || true
+            git checkout 31a1128878f2700b5893f9eff07411d9fcac17b5 -- openc3/utilities/questdb_client.py test/utilities/test_questdb_client.py
+          fi
           test "$rc" -eq 0
       - name: Verify regression fails on original implementation
         working-directory: openc3/python
