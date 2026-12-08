@@ -19,8 +19,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 1bc9ec2b4838bbcfd92117a96d73911fbf530de8
-          fetch-depth: 8
+          ref: 2f7e1844af0d8103a2a98ae115d331244fceee47
+          fetch-depth: 16
       - name: Start upstream QuestDB
         run: docker compose -f openc3/test/integration/tsdb/docker-compose.test.yml up -d questdb
       - uses: ./.github/actions/setup-uv-python
@@ -53,8 +53,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 1bc9ec2b4838bbcfd92117a96d73911fbf530de8
-          fetch-depth: 8
+          ref: 2f7e1844af0d8103a2a98ae115d331244fceee47
+          fetch-depth: 16
       - name: Start upstream QuestDB
         run: docker compose -f openc3/test/integration/tsdb/docker-compose.test.yml up -d questdb
       - uses: ./.github/actions/setup-uv-python
@@ -83,3 +83,51 @@ jobs:
         run: docker compose -f openc3/test/integration/tsdb/docker-compose.test.yml logs --tail=50 questdb
       - if: always()
         run: docker compose -f openc3/test/integration/tsdb/docker-compose.test.yml down -v
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2f7e1844af0d8103a2a98ae115d331244fceee47
+          fetch-depth: 16
+      - name: Qualify actual graph method and original regression
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { execFileSync } from 'node:child_process'
+          import { runInNewContext } from 'node:vm'
+          const path = 'openc3-cosmos-init/plugins/packages/openc3-vue-common/src/components/Graph.vue'
+          const old = execFileSync('git', ['show', '3ff79ddab3e764be72ca3095248eff65519eb6f8:' + path], { encoding: 'utf8' })
+          function load(source) {
+            const prefix = '    setDataAtIndex: '
+            const start = source.indexOf(prefix)
+            const end = source.indexOf('\n    subscriptionKey: function', start)
+            assert(start >= 0 && end > start)
+            const method = source.slice(start + prefix.length, end).trim().replace(/,$/, '')
+            return runInNewContext('(' + method + ')')
+          }
+          function run(method, value, key='KEY__CONVERTED') {
+            const changes = []
+            const selected = { reduced: 'REDUCED_MINUTE', reducedType: 'AVG' }
+            const state = {data: [[0],[0]], indexes: {[key]: 1}, actualXAxisItem: '__time',
+              xAxisIsAlsoGraphedItem: false, notifyNonNumeric: false, items: [selected],
+              subscriptionKey: () => key, selectedItem: selected, changeItem: v => changes.push(v)}
+            method.call(state, 0, 1, { [key]: value })
+            return { value: state.data[1][0], changes: changes.length, notify: state.notifyNonNumeric }
+          }
+          const original = load(old)
+          const fixed = load(readFileSync(path,'utf8'))
+          assert.deepEqual(run(original,null), { value: null, changes: 1, notify: true })
+          for (const value of [null, {raw:'NaN'}, {raw:'Infinity'}, {raw:'-Infinity'}]) {
+            assert.deepEqual(run(fixed,value), { value: null, changes: 0, notify: false })
+          }
+          for (const value of [0,42,-0.5]) {
+            assert.deepEqual(run(fixed,value), { value, changes: 0, notify: false })
+          }
+          assert.deepEqual(run(fixed,'abc'), { value: null, changes: 1, notify: true })
+          assert.deepEqual(run(fixed,'abc','KEY__RAW'), { value: null, changes: 0, notify: true })
+          console.log('9 graph behavior controls passed; original null reproduces converted-to-RAW switch')
+          JS
