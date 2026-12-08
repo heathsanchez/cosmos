@@ -331,7 +331,7 @@ class TestTableNames(unittest.TestCase):
 
 class TestBuildAggregationSelects(unittest.TestCase):
     def test_aggregates_raw_column_for_raw_value_type(self):
-        selects, mapping = QuestDBClient.build_aggregation_selects("TEMP1", "RAW")
+        selects, mapping = QuestDBClient.build_aggregation_selects("TEMP1", "RAW", existing_columns={"TEMP1": "INT"})
         self.assertEqual(
             selects,
             [
@@ -344,14 +344,15 @@ class TestBuildAggregationSelects(unittest.TestCase):
         self.assertEqual(mapping["TEMP1__N"], ["TEMP1", "MIN", "RAW"])
 
     def test_aggregates_converted_column_for_converted_value_type(self):
-        selects, mapping = QuestDBClient.build_aggregation_selects("TEMP1", "CONVERTED")
+        selects, mapping = QuestDBClient.build_aggregation_selects("TEMP1", "CONVERTED", existing_columns={"TEMP1__C": "LONG"})
         self.assertEqual(selects[0], 'min("TEMP1__C") as "TEMP1__CN"')
         self.assertEqual(mapping["TEMP1__CN"], ["TEMP1", "MIN", "CONVERTED"])
 
     def test_uses_converted_column_when_it_exists_and_is_numeric(self):
         existing = {"TEMP1": "FLOAT", "TEMP1__C": "DOUBLE", "TEMP1__F": "VARCHAR"}
         selects, _ = QuestDBClient.build_aggregation_selects("TEMP1", "CONVERTED", existing_columns=existing)
-        self.assertEqual(selects[0], 'min("TEMP1__C") as "TEMP1__CN"')
+        self.assertTrue(selects[0].startswith('CASE WHEN max(CASE WHEN CAST("TEMP1__C" AS DOUBLE)'))
+        self.assertTrue(selects[0].endswith('THEN NULL ELSE min("TEMP1__C") END as "TEMP1__CN"'))
 
     def test_falls_back_to_raw_when_converted_column_missing(self):
         # Items without a read_conversion (e.g. only a format string) have no __C
@@ -360,15 +361,9 @@ class TestBuildAggregationSelects(unittest.TestCase):
         selects, mapping = QuestDBClient.build_aggregation_selects(
             "POSPROGRESS", "CONVERTED", existing_columns=existing
         )
-        self.assertEqual(
-            selects,
-            [
-                'min("POSPROGRESS") as "POSPROGRESS__CN"',
-                'max("POSPROGRESS") as "POSPROGRESS__CX"',
-                'avg("POSPROGRESS") as "POSPROGRESS__CA"',
-                'stddev("POSPROGRESS") as "POSPROGRESS__CS"',
-            ],
-        )
+        self.assertEqual(len(selects), 4)
+        self.assertTrue(all(s.startswith('CASE WHEN max(CASE WHEN CAST("POSPROGRESS" AS DOUBLE)') for s in selects))
+        self.assertTrue(selects[2].endswith('THEN NULL ELSE avg("POSPROGRESS") END as "POSPROGRESS__CA"'))
         # The mapping value type stays CONVERTED so the requested object still matches.
         self.assertEqual(mapping["POSPROGRESS__CN"], ["POSPROGRESS", "MIN", "CONVERTED"])
 
@@ -378,6 +373,16 @@ class TestBuildAggregationSelects(unittest.TestCase):
         existing = {"MODE": "INT", "MODE__C": "VARCHAR"}
         selects, _ = QuestDBClient.build_aggregation_selects("MODE", "CONVERTED", existing_columns=existing)
         self.assertEqual(selects[0], 'min("MODE") as "MODE__CN"')
+
+    def test_guards_floating_and_unknown_columns(self):
+        for column_type in ("FLOAT", "DOUBLE", None):
+            with self.subTest(column_type=column_type):
+                schema = {"TEMP1": column_type} if column_type else None
+                selects, mapping = QuestDBClient.build_aggregation_selects("TEMP1", "RAW", existing_columns=schema)
+                self.assertEqual(len(selects), 4)
+                self.assertTrue(all(s.startswith('CASE WHEN max(CASE WHEN CAST("TEMP1" AS DOUBLE)') for s in selects))
+                self.assertTrue(selects[2].endswith('THEN NULL ELSE avg("TEMP1") END as "TEMP1__A"'))
+                self.assertEqual(mapping["TEMP1__A"], ["TEMP1", "AVG", "RAW"])
 
     def test_numeric_column_type(self):
         for t in ["BYTE", "SHORT", "INT", "LONG", "FLOAT", "DOUBLE", "double", "float"]:
