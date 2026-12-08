@@ -1,0 +1,31 @@
+name: Historical telemetry numerical qualification
+on:
+  push:
+    branches:
+      - research/questdb-reduced-nonfinite-20261208
+permissions:
+  contents: read
+jobs:
+  questdb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start pinned upstream test database
+        run: docker compose -f openc3/test/integration/tsdb/docker-compose.test.yml up -d questdb
+      - name: Run isolated qualification
+        run: |
+          ruby --version
+          python3 --version
+          python3 research/questdb_reduced_nonfinite.py
+      - name: Preserve database diagnostics
+        if: always()
+        run: docker compose -f openc3/test/integration/tsdb/docker-compose.test.yml logs --tail=100 questdb
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: questdb-qualification
+          path: qualification.json
+      - name: Stop isolated database
+        if: always()
+        run: docker compose -f openc3/test/integration/tsdb/docker-compose.test.yml down -v
