@@ -51,25 +51,85 @@ jobs:
           cols = {f"V{i}": "FLOAT" if i%2==0 else "DOUBLE" for i in range(8)}
           sql('CREATE TABLE BENCH_REDUCED AS (SELECT timestamp_sequence(\'2020-01-01T00:00:00Z\',1000000) as PACKET_TIMESECONDS, '+", ".join(f"cast((x % 1000)+{i} as {t.lower()}) as {c}" for i,(c,t) in enumerate(cols.items()))+' FROM long_sequence(250000)) TIMESTAMP(PACKET_TIMESECONDS) PARTITION BY DAY BYPASS WAL')
           assert sql("SELECT count() FROM BENCH_REDUCED")[0][0] == 250000
+          import struct
+          ns = {}
+          source=Path(path).read_text()
+          tree=ast.parse(source)
+          consts=[n for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id.startswith(("FLOAT32_","FLOAT64_")) for t in n.targets)]
+          exec(compile(ast.Module(body=consts,type_ignores=[]),path,"exec"),ns)
+          sent=[ns[k] for k in ("FLOAT64_POS_INF_SENTINEL","FLOAT64_NEG_INF_SENTINEL","FLOAT64_NAN_SENTINEL","FLOAT32_POS_INF_STORED","FLOAT32_NEG_INF_STORED","FLOAT32_NAN_STORED")]
+          def expr(col,agg,kind,typ):
+              v=f'CAST("{col}" AS DOUBLE)'
+              ss=sent[3:] if typ=="FLOAT" else sent
+              pred=" OR ".join(f"{v} = {x}" for x in ss)
+              full=" OR ".join(f"{v} = {x}" for x in sent)
+              if kind=="or_typed":
+                  cond=pred
+              elif kind=="range_shortcut":
+                  cond=f'abs({v}) >= {min(abs(x) for x in ss)} AND ({pred})'
+              elif kind=="in":
+                  cond=f'{v} IN ('+", ".join(map(str,ss))+")"
+              elif kind=="case":
+                  cond=f'CASE {v} '+" ".join(f'WHEN {x} THEN 1' for x in ss)+" ELSE 0 END = 1"
+              elif kind=="or_full":
+                  cond=full
+              else:
+                  raise ValueError(kind)
+              return f'CASE WHEN max(CASE WHEN {cond} THEN 1 ELSE 0 END) = 1 THEN NULL ELSE {agg}("{col}") END'
+          # Exact boundary control: actual reserved values must be unavailable,
+          # neighboring representable finite values must not be dropped.
+          def f32(v):
+              return struct.unpack("!f",struct.pack("!f",v))[0]
+          def neighbors(v,typ):
+              if typ=="DOUBLE":
+                  return [math.nextafter(v,-math.inf),math.nextafter(v,math.inf)]
+              bits=struct.unpack("!I",struct.pack("!f",v))[0]
+              return [struct.unpack("!f",struct.pack("!I",bits-1))[0],struct.unpack("!f",struct.pack("!I",bits+1))[0]]
+          kinds=["or_full","or_typed","range_shortcut","in","case"]
+          qualified=set(kinds)
+          for typ in ("FLOAT","DOUBLE"):
+              reserved=sent[3:] if typ=="FLOAT" else sent
+              vals=list(dict.fromkeys(reserved+[w for x in reserved for w in neighbors(x,typ) if math.isfinite(w)] +[0.,10.,-12.]))
+              table="EDGE_"+typ
+              sql(f"CREATE TABLE {table} (ID INT, V {typ})")
+              sql(f"INSERT INTO {table} VALUES "+",".join(f"({i},{repr(x)})" for i,x in enumerate(vals)))
+              for kind in kinds:
+                  try:
+                      rows=sql(f'SELECT ID, '+expr("V","min",kind,typ)+f' AS STAT FROM {table} GROUP BY ID ORDER BY ID')
+                      assert len(rows)==len(vals)
+                      bad=[(vals[i],r[1]) for i,r in enumerate(rows) if (r[1] is None)!=(vals[i] in reserved)]
+                      assert not bad,bad
+                      print("edge",typ,kind,len(vals),"PASS",flush=True)
+                  except Exception as e:
+                      qualified.discard(kind)
+                      print("edge",typ,kind,"FAIL",repr(e),flush=True)
+          assert "or_full" in qualified,qualified
           results=[]
           for interval in ["1m","1h"]:
-              def query(builder):
-                  fragments = [s for col in cols for s in builder.build_aggregation_selects(col,"RAW",existing_columns=cols)[0]]
+              def query(kind):
+                  if kind=="baseline":
+                      fragments=[s for col in cols for s in before.build_aggregation_selects(col,"RAW",existing_columns=cols)[0]]
+                  else:
+                      fragments=[expr(col,agg,kind,typ)+f' as "{col}__{suffix}"' for col,typ in cols.items() for agg,suffix in zip(("min","max","avg","stddev"),("N","X","A","S"))]
                   return 'SELECT CAST(PACKET_TIMESECONDS AS LONG) as PACKET_TIMESECONDS, '+", ".join(fragments)+f' FROM BENCH_REDUCED SAMPLE BY {interval} ALIGN TO CALENDAR ORDER BY PACKET_TIMESECONDS'
-              queries=[query(before),query(after)]
-              a,b=map(sql,queries)
-              assert len(a)==len(b) and len(a)>0
-              for ra,rb in zip(a,b):
-                  assert ra[0]==rb[0]
-                  assert all(x is y if x is None or y is None else math.isclose(x,y,rel_tol=1e-9,abs_tol=1e-9) for x,y in zip(ra[1:],rb[1:]))
-              times=[[],[]]
+              variants=["baseline"]+sorted(qualified)
+              queries={k:query(k) for k in variants}
+              baseline=sql(queries["baseline"])
+              for kind in variants:
+                  actual=sql(queries[kind])
+                  assert len(actual)==len(baseline) and len(actual)>0
+                  for ra,rb in zip(baseline,actual):
+                      assert ra[0]==rb[0]
+                      assert all(x is y if x is None or y is None else math.isclose(x,y,rel_tol=1e-9,abs_tol=1e-9) for x,y in zip(ra[1:],rb[1:]))
+              times={k:[] for k in variants}
               for i in range(7):
-                  for k in [i%2,1-i%2]:
+                  order=variants[i%len(variants):]+variants[:i%len(variants)]
+                  for k in order:
                       t=time.perf_counter()
                       sql(queries[k])
                       times[k].append(time.perf_counter()-t)
-              med=[statistics.median(x) for x in times]
-              row={"interval":interval,"rows":250000,"floating_columns":len(cols),"buckets":len(a),"statistics_equal":len(a)*len(cols)*4,"baseline_median_s":med[0],"patched_median_s":med[1],"ratio":med[1]/med[0],"all_timings_s":times}
+              med={k:statistics.median(v) for k,v in times.items()}
+              row={"interval":interval,"rows":250000,"floating_columns":len(cols),"buckets":len(baseline),"statistics_equal_per_variant":len(baseline)*len(cols)*4,"median_s":med,"ratio":{k:v/med["baseline"] for k,v in med.items()},"all_timings_s":times}
               results.append(row)
               print(json.dumps(row),flush=True)
           Path("reduced-perf.json").write_text(json.dumps(results,indent=2))
