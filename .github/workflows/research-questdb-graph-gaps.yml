@@ -1,0 +1,45 @@
+name: Qualify telemetry graph gaps
+on:
+  push:
+    branches:
+      - research/questdb-reduced-nonfinite-20261208
+    paths:
+      - ".github/workflows/research-questdb-graph-gaps.yml"
+permissions:
+  contents: read
+jobs:
+  graph:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 27c2d3642695989a872b8f2f482fba08b35670bb
+          fetch-depth: 8
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 11
+      - name: Install locked workspace
+        working-directory: openc3-cosmos-init/plugins
+        run: pnpm i --frozen-lockfile
+      - name: Verify graph gap tests on candidate
+        working-directory: openc3-cosmos-init/plugins/packages/openc3-vue-common
+        run: |
+          node --test tests/graphGaps.test.js
+          pnpm lint --max-warnings 0
+          pnpm test
+      - name: Verify regression on submitted PR head
+        working-directory: openc3-cosmos-init/plugins/packages/openc3-vue-common
+        run: |
+          git checkout 68f5bf527e7c23737a3b23a46075f8284107b896 -- src/components/Graph.vue
+          set +e
+          node --test tests/graphGaps.test.js > /tmp/graph-before.log 2>&1
+          rc=$?
+          set -e
+          cat /tmp/graph-before.log
+          test "$rc" -eq 1
+          grep -q '# fail 2' /tmp/graph-before.log
+          grep -q 'AssertionError' /tmp/graph-before.log
