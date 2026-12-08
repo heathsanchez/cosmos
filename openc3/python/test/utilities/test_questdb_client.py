@@ -16,7 +16,12 @@ from unittest.mock import MagicMock, patch
 import psycopg
 from questdb import Protocol, QuestDBError, QuestDBErrorCode
 
-from openc3.utilities.questdb_client import FLOAT32_POS_INF_SENTINEL, QuestDBClient
+from openc3.utilities.questdb_client import (
+    FLOAT32_NAN_STORED,
+    FLOAT32_POS_INF_SENTINEL,
+    FLOAT64_NAN_SENTINEL,
+    QuestDBClient,
+)
 from test.test_helper import mock_redis, set_target_db_shard
 
 
@@ -384,6 +389,12 @@ class TestBuildAggregationSelects(unittest.TestCase):
                 self.assertEqual(len(selects), 4)
                 self.assertTrue(all(s.startswith('CASE WHEN max(CASE WHEN CAST("TEMP1" AS DOUBLE)') for s in selects))
                 self.assertTrue(selects[2].endswith('THEN NULL ELSE avg("TEMP1") END as "TEMP1__A"'))
+                self.assertIn(" IN (", selects[2])
+                self.assertIn(str(FLOAT32_NAN_STORED), selects[2])
+                if column_type == "FLOAT":
+                    self.assertNotIn(str(FLOAT64_NAN_SENTINEL), selects[2])
+                else:
+                    self.assertIn(str(FLOAT64_NAN_SENTINEL), selects[2])
                 self.assertEqual(mapping["TEMP1__A"], ["TEMP1", "AVG", "RAW"])
 
     def test_numeric_column_type(self):
